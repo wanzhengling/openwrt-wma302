@@ -1,0 +1,69 @@
+#!/bin/sh
+
+export LC_ALL=C
+[ "$#" -eq 0 ] || exit 2
+lock=/tmp/wma302-speedtest.lock
+mkdir "$lock" 2>/dev/null || exit 3
+trap 'rmdir "$lock"' EXIT
+trap 'exit 4' HUP INT TERM
+
+endpoint=https://speed.cloudflare.com
+
+transfer() {
+    /usr/bin/curl -q --silent --fail --proto '=https' --noproxy '*' \
+        --connect-timeout 3 --output /dev/null "$@"
+}
+
+measure_download() {
+    code=0
+    result=$(transfer --max-time 6 \
+        --write-out '%{http_code} %{size_download} %{time_starttransfer} %{time_total}' \
+        "$endpoint/__down?bytes=32000000") || code=$?
+    # A timed-out download can use the bytes that reached the router.
+    [ "$code" -eq 0 ] || [ "$code" -eq 28 ] || return "$code"
+    printf '%s\n' "$result" | awk '
+        $1 == 200 && $2 >= 32768 && $4 > $3 {
+            printf "%.2f", 8 * $2 / (($4 - $3) * 1000000)
+            measured = 1
+        }
+        END { if (!measured) exit 1 }
+    ' || { [ "$code" -ne 0 ] && return "$code"; return 65; }
+}
+
+measure_upload() {
+    bytes=$1
+    result=$(head -c "$bytes" /dev/zero | transfer --max-time "$2" \
+        --http1.1 --request POST --upload-file - \
+        --header "Content-Length: $bytes" --header 'Transfer-Encoding:' \
+        --header 'Expect:' --header 'Content-Type: application/octet-stream' \
+        --write-out '%{http_code} %{size_upload} %{time_pretransfer} %{time_total}' \
+        "$endpoint/__up") || return $?
+    printf '%s\n' "$result" | awk -v bytes="$bytes" '
+        $1 >= 200 && $1 < 300 && $2 == bytes && $4 > $3 {
+            printf "%.2f", 8 * $2 / (($4 - $3) * 1000000)
+            measured = 1
+        }
+        END { if (!measured) exit 1 }
+    ' || return 65
+}
+
+download_error=0
+upload_error=0
+download=$(measure_download) || { download_error=$?; download=null; }
+upload=null
+if probe=$(measure_upload 250000 4); then
+    # Target about 2.5 seconds of upload after the probe, capped at 16 MB.
+    bytes=$(awk -v mbps="$probe" 'BEGIN {
+        bytes = mbps * 312500
+        if (bytes > 16000000) bytes = 16000000
+        printf "%.0f", bytes
+    }')
+    upload=$probe
+    if [ "$bytes" -ge 500000 ]; then
+        upload=$(measure_upload "$bytes" 6) || upload=$probe
+    fi
+else
+    upload_error=$?
+fi
+printf '{"download_mbps":%s,"upload_mbps":%s,"download_error":%d,"upload_error":%d}\n' \
+    "$download" "$upload" "$download_error" "$upload_error"

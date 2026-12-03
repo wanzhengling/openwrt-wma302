@@ -1,0 +1,11 @@
+#!/bin/sh
+
+[ "$(cat /tmp/sysinfo/board_name)" = "tplink,wma302" ] || exit 0
+
+uci set system.@system[0].hostname='wma302'
+uci commit system
+uci set luci.main.mediaurlbase='/luci-static/material'
+case "$(uci -q get luci.main.lang)" in
+    ''|auto) uci set luci.main.lang='zh_cn' ;;
+esac
+uci commit luci

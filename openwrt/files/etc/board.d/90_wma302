@@ -1,0 +1,19 @@
+#!/bin/sh
+
+. /lib/functions/uci-defaults.sh
+. /lib/functions/system.sh
+
+[ "$(board_name)" = "tplink,wma302" ] || exit 0
+
+board_config_update
+ucidef_set_interface_lan "lan1 lan2 lan3 lan4 lan5"
+
+factory_mac=$(mtd_get_mac_binary factory-info 0x1c)
+if [ -n "$factory_mac" ]; then
+	ucidef_set_interface_macaddr "lan" "$factory_mac"
+	ucidef_set_label_macaddr "$factory_mac"
+	ucidef_set_network_device_mac "eth0" "$factory_mac"
+fi
+
+ucidef_set_led_netdev "lan" "LAN" "green:lan" "br-lan" "link tx rx"
+board_config_flush

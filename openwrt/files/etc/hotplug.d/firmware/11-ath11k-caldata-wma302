@@ -1,0 +1,127 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+
+[ "$ACTION" = add ] || exit 0
+
+case "$FIRMWARE" in
+	ath11k/IPQ5018/hw1.0/cal-ahb-c000000.wifi.bin|\
+	ath11k/IPQ5018/hw1.0/caldata.bin|\
+	ath11k/IPQ5018/hw1.0/board-2.bin|\
+	ath11k/IPQ5018/hw1.0/board.bin)
+		art_block=8	# 0x1000 in the virtual ART, IPQ5018 2.4 GHz
+		mac_increment=2
+		;;
+	ath11k/QCN6122/hw1.0/cal-ahb-b00a040.wifi.bin|\
+	ath11k/QCN6122/hw1.0/caldata.bin|\
+	ath11k/QCN6122/hw1.0/board-2.bin|\
+	ath11k/QCN6122/hw1.0/board.bin)
+		art_block=308	# 0x26800 in the virtual ART, QCN6122 5 GHz
+		mac_increment=3
+		;;
+	*) exit 0 ;;
+esac
+
+. /lib/functions/caldata.sh
+[ "$(board_name)" = tplink,wma302 ] || exit 0
+
+firmware_path="/lib/firmware/$FIRMWARE"
+runtime_path="/tmp/wma302-ath11k/$FIRMWARE"
+[ -e "$firmware_path" ] && exit 0
+
+wma302_fail() {
+	logger -t wma302-ath11k -- "$* ($FIRMWARE)"
+	exit 1
+}
+
+wma302_le32() {
+	# Keep the binary bytes out of shell variables.
+	printf '%b' "$(printf '\\0%03o\\0%03o\\0%03o\\0%03o' \
+		"$(( $1 & 255 ))" "$(( ($1 >> 8) & 255 ))" \
+		"$(( ($1 >> 16) & 255 ))" "$(( ($1 >> 24) & 255 ))")"
+}
+
+wma302_board_api2() {
+	local name='bus=ahb,qmi-chip-id=0,qmi-board-id=255,variant=TP-Link-WMA302'
+	local padding=$(( (4 - ${#name} % 4) % 4 ))
+	local board_length=$(( 16 + ${#name} + padding + 0x20000 ))
+	local output_size=$(( 28 + board_length ))
+
+	{
+		printf 'QCA-ATH11K-BOARD\000\000\000\000' &&
+			wma302_le32 0 && wma302_le32 "$board_length" &&
+			wma302_le32 0 && wma302_le32 "${#name}" &&
+			printf '%s' "$name" &&
+			head -c "$padding" /dev/zero &&
+			wma302_le32 1 && wma302_le32 0x20000 &&
+			cat "$work/radio.bin"
+	} > "$work/output.bin" || return 1
+	[ "$(wc -c < "$work/output.bin")" -eq "$output_size" ]
+}
+
+wma302_patch_mac() {
+	local mtd mac
+	mtd=$(find_mtd_chardev factory-info)
+	[ -n "$mtd" ] || wma302_fail 'factory-info partition is missing'
+	dd if="$mtd" of="$work/factory.bin" bs=2048 count=1 iflag=fullblock 2>/dev/null &&
+		[ "$(wc -c < "$work/factory.bin")" -eq 2048 ] ||
+		wma302_fail 'could not read factory-info'
+	[ "$(hexdump -v -n 4 -e '1/1 "%02x"' "$work/factory.bin")" = 4d314354 ] &&
+		[ "$(hexdump -v -s 24 -n 4 -e '1/1 "%02x"' "$work/factory.bin")" = 00000006 ] ||
+		wma302_fail 'factory-info M1CT MAC field is missing'
+	mac=$(get_mac_binary "$work/factory.bin" 0x1c)
+	case "$mac" in
+		00:00:00:00:00:00) wma302_fail 'factory MAC is zero' ;;
+		?[02468ace]:??:??:??:??:??) ;;
+		*) wma302_fail 'factory MAC is invalid' ;;
+	esac
+	mac=$(macaddr_add "$mac" "$mac_increment") || wma302_fail 'could not derive radio MAC'
+	[ "$mac" != 00:00:00:00:00:00 ] || wma302_fail 'derived radio MAC is zero'
+	ath11k_patch_mac "$mac" 0 "$work/radio.bin" >/dev/null
+	ath11k_set_macflag "$work/radio.bin" >/dev/null
+}
+
+umask 077
+mkdir -p "${runtime_path%/*}" || wma302_fail 'could not create runtime firmware directory'
+work=$(mktemp -d "${runtime_path%/*}/.wma302.XXXXXX") ||
+	wma302_fail 'could not create runtime scratch directory'
+trap 'rm -f "$work/art.gz" "$work/art.tar" "$work/virtual_art.bin" "$work/factory.bin" "$work/radio.bin" "$work/output.bin"; rmdir "$work"' EXIT
+
+art=$(find_mtd_chardev art)
+[ -n "$art" ] || wma302_fail 'ART partition is missing'
+dd if="$art" of="$work/art.gz" bs=131072 count=1 iflag=fullblock 2>/dev/null &&
+	[ "$(wc -c < "$work/art.gz")" -eq 131072 ] || wma302_fail 'could not read ART'
+# BusyBox gzip verifies the member CRC and accepts the bytes after it in ART.
+# Limit decompression and extract only the exact regular payload to stdout.
+( set -o pipefail; busybox gzip -dc "$work/art.gz" 2>/dev/null | head -c 1048577 ) > "$work/art.tar" &&
+	[ "$(wc -c < "$work/art.tar")" -le 1048576 ] &&
+	busybox tar -xOf "$work/art.tar" tmp/virtual_art.bin > "$work/virtual_art.bin" &&
+	[ "$(wc -c < "$work/virtual_art.bin")" -eq 524288 ] ||
+	wma302_fail 'invalid gzip/tar virtual ART'
+
+dd if="$work/virtual_art.bin" of="$work/radio.bin" bs=512 skip="$art_block" count=256 2>/dev/null &&
+	[ "$(wc -c < "$work/radio.bin")" -eq 131072 ] &&
+	[ "$(hexdump -v -n 2 -e '1/1 "%02x"' "$work/radio.bin")" = 0100 ] ||
+	wma302_fail 'unexpected radio calibration data'
+
+case "${FIRMWARE##*/}" in
+	board-2.bin)
+		wma302_board_api2 || wma302_fail 'could not assemble board-2.bin'
+		;;
+	board.bin)
+		mv "$work/radio.bin" "$work/output.bin" || wma302_fail 'could not stage board.bin'
+		;;
+	*)
+		wma302_patch_mac
+		mv "$work/radio.bin" "$work/output.bin" || wma302_fail 'could not stage calibration'
+		;;
+esac
+
+# procd loads the requested /lib/firmware path after this script returns.
+# Publish only a symlink there so all factory bytes stay on tmpfs.
+if [ "$(readlink "$firmware_path")" != "$runtime_path" ]; then
+	mkdir -p "${firmware_path%/*}" || wma302_fail 'could not create firmware directory'
+	ln -s "$runtime_path" "$firmware_path" 2>/dev/null ||
+		[ "$(readlink "$firmware_path")" = "$runtime_path" ] ||
+		wma302_fail 'could not link runtime firmware'
+fi
+mv -f "$work/output.bin" "$runtime_path" || wma302_fail 'could not publish runtime firmware'

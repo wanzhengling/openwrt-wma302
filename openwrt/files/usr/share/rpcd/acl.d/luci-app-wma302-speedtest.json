@@ -1,0 +1,27 @@
+{
+	"luci-app-wma302-speedtest": {
+		"description": "Run the bounded router speed test",
+		"read": {
+			"ubus": {
+				"file": [
+					"exec"
+				]
+			}
+		},
+		"write": {
+			"file": {
+				"/usr/libexec/wma302-speedtest": [
+					"exec"
+				],
+				"/usr/libexec/wma302-internet-speedtest": [
+					"exec"
+				]
+			},
+			"wma302-speedtest": {
+				"lan": [
+					"run"
+				]
+			}
+		}
+	}
+}

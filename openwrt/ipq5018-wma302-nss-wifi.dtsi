@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+#include "ipq5018-qcn6122.dtsi"
+
+/ {
+	reserved-memory {
+		q6_region_qcn6122_1: q6-region-qcn6122-1@4d300000 {
+			reg = <0x0 0x4d300000 0x0 0xf00000>;
+			no-map;
+		};
+
+		m3_dump_qcn6122_1: m3-dump-qcn6122-1@4e200000 {
+			reg = <0x0 0x4e200000 0x0 0x100000>;
+			no-map;
+		};
+	};
+};
+
+&pcie0 {
+	status = "disabled";
+};
+
+&pcie1 {
+	status = "disabled";
+};
+
+&q6v5_wcss {
+	boot-args = <1 4 3 15 0 0>, <2 4 2 27 0 0>;
+	status = "okay";
+};
+
+&wifi {
+	qcom,rproc = <&q6v5_wcss>;
+	qcom,ath11k-fw-memory-mode = <2>;
+	qcom,calibration-variant = "TP-Link-WMA302";
+	status = "okay";
+};
+
+&wifi1 {
+	qcom,rproc = <&q6v5_wcss>;
+	qcom,ath11k-fw-memory-mode = <2>;
+	qcom,calibration-variant = "TP-Link-WMA302";
+	memory-region = <&q6_region_qcn6122_1>, <&q6_region_ipq5018>, <&m3_dump_qcn6122_1>;
+	memory-region-names = "q6-region", "m3-region", "m3-dump";
+	status = "okay";
+};

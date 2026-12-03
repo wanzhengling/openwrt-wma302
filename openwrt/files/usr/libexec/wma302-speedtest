@@ -1,0 +1,30 @@
+#!/bin/sh
+
+export LC_ALL=C
+
+host=$1
+port=$2
+direction=$3
+
+case "$host" in
+	''|-*|*[!0-9A-Za-z_.:-]*) echo 'invalid host' >&2; exit 2 ;;
+esac
+[ "${#host}" -le 253 ] || exit 2
+case "$port" in
+	''|0*|*[!0-9]*) echo 'invalid port' >&2; exit 2 ;;
+esac
+[ "${#port}" -le 5 ] && [ "$port" -le 65535 ] || exit 2
+
+case "$direction" in
+	download) set -- -R ;;
+	upload) set -- ;;
+	*) echo 'invalid direction' >&2; exit 2 ;;
+esac
+
+lock=/tmp/wma302-speedtest.lock
+mkdir "$lock" 2>/dev/null || { echo 'speed test already running' >&2; exit 3; }
+trap 'rmdir "$lock"' EXIT
+trap 'exit 4' HUP INT TERM
+
+/usr/libexec/timeout-coreutils -s KILL 15 /usr/bin/iperf3 --json --connect-timeout 3000 \
+	-c "$host" -p "$port" -t 8 "$@"

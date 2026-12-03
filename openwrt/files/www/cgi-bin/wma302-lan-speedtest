@@ -1,0 +1,43 @@
+#!/bin/sh
+
+reject() {
+    printf 'Status: %s\r\nCache-Control: no-store\r\nContent-Length: 0\r\n\r\n' "$1"
+    exit 0
+}
+
+case "$HTTP_AUTHORIZATION" in
+    Bearer\ *) session=${HTTP_AUTHORIZATION#Bearer } ;;
+    *) reject '403 Forbidden' ;;
+esac
+case "$session" in
+    ''|*[!0-9a-f]*) reject '403 Forbidden' ;;
+esac
+[ "${#session}" -eq 32 ] || reject '403 Forbidden'
+request=$(printf '{"ubus_rpc_session":"%s","scope":"wma302-speedtest","object":"lan","function":"run"}' "$session")
+allowed=$(ubus -t 2 call session access "$request" | jsonfilter -e '@.access')
+[ "$allowed" = true ] || reject '403 Forbidden'
+
+bytes=16777216
+case "$REQUEST_METHOD" in
+    GET) ;;
+    POST) [ "$CONTENT_LENGTH" = "$bytes" ] || reject '400 Bad Request' ;;
+    *) reject '405 Method Not Allowed' ;;
+esac
+
+lock=/tmp/wma302-lan-speedtest.lock
+mkdir "$lock" 2>/dev/null || reject '409 Conflict'
+trap 'rmdir "$lock"' EXIT
+trap 'exit 0' HUP INT TERM
+
+case "$REQUEST_METHOD" in
+    GET)
+        printf 'Content-Type: application/octet-stream\r\nContent-Length: %s\r\n' "$bytes"
+        printf 'Cache-Control: no-store, no-transform\r\nX-Content-Type-Options: nosniff\r\n\r\n'
+        /usr/libexec/timeout-coreutils 12 head -c "$bytes" /dev/zero
+        ;;
+    POST)
+        received=$(/usr/libexec/timeout-coreutils 12 head -c "$bytes" | wc -c)
+        [ "$received" -eq "$bytes" ] || reject '400 Bad Request'
+        printf 'Status: 204 No Content\r\nCache-Control: no-store\r\n\r\n'
+        ;;
+esac

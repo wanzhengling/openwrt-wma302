@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+// The rootfs label remains read only for the SquashFS and its derived overlay.
+&wma302_nand {
+	partitions {
+		partition@4800000 {
+			/delete-property/ read-only;
+		};
+
+		partition@4880000 {
+			reg = <0x04880000 0x00480000>;
+			/delete-property/ read-only;
+		};
+
+		partition-upgrade@4fc0000 {
+			label = "slot-high-rootfs-upgrade";
+			reg = <0x04fc0000 0x00bc0000>;
+		};
+	};
+};
