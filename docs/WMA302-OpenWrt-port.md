@@ -72,16 +72,16 @@ jffs2: cannot read OOB for EB at 00dc0000, requested 8 bytes, read 8 bytes, erro
 
 ### 选包与校验
 
-下表列的是样机测试文件。当前 GitHub 仓库提供移植源码和操作记录，固件附件尚未发布。
+首次安装可以用编程器整片刷，二级 U-Boot 和 OpenWrt 随整片一并写入。已有白色恢复页的机器也可以分开写引导和系统。
 
 | 文件 | 写入入口 | 用途 |
 | --- | --- | --- |
+| `WMA302-OpenWrt-6.18.64-DirectBoot-ResetRelease-NAND-raw-test.bin` | SPI NAND 编程器 | 含 OOB 的样机整片测试镜像，可一次写入 A 槽二级 U-Boot 和 OpenWrt。其他机器用各自的原厂备份生成整片。 |
 | `WMA302-U-Boot-DirectBoot-ResetRelease-A-slot-test.bin` | 白色恢复页 → U-Boot 升级 → A 槽 `image_2` | 256 KiB，只更新 A 槽二级 U-Boot。已刷 OpenWrt 且遇到上电误进恢复页时，用这个包。 |
 | `WMA302-OpenWrt-6.18.64-WiFi-Mesh-NSS-zhCN-Sysupgrade-Bridge-A-slot-test.bin` | 白色恢复页 → 固件升级 → A 槽 `image_2` | 写入带 WMA302 LuCI 升级支持的 OpenWrt，并保留现有二级 U-Boot。 |
 | `WMA302-OpenWrt-6.18.64-WiFi-Mesh-NSS-zhCN-sysupgrade-test.bin` | 已运行适配版 OpenWrt → LuCI → 系统 → 备份／升级 | LuCI 升级实验包。 |
-| `WMA302-OpenWrt-6.18.64-DirectBoot-ResetRelease-NAND-raw-test.bin` | SPI NAND 编程器 | 含 OOB 的样机整片测试镜像，供该样机恢复和核对。其他机器应基于各自的原厂备份生成整片。 |
 
-刷写前核对 `.sha256`，并把本机的原厂 NAND 备份另存。使用编程器时建议读两遍，保留 OOB 并比较两份备份的 SHA-256。ART 和工厂参数包含本机专用数据，公开发布时只提供适用的槽包、系统升级包和校验文件，样机整片单独保管。
+刷写前核对 `.sha256`，并把本机的原厂 NAND 备份另存。当前仓库提供源码和打包工具。整片含本机 ART 和工厂参数，样机整片单独保管。
 
 ```powershell
 Get-FileHash -Algorithm SHA256 .\WMA302-U-Boot-DirectBoot-ResetRelease-A-slot-test.bin
@@ -91,6 +91,28 @@ Get-FileHash -Algorithm SHA256 .\WMA302-U-Boot-DirectBoot-ResetRelease-A-slot-te
 sha256sum -c WMA302-U-Boot-DirectBoot-ResetRelease-A-slot-test.sha256
 ```
 
+### SPI NAND 编程器整片刷入
+
+样机是 128 MiB SPI NAND，每页 **2048 字节数据 + 64 字节 OOB**。完整 RAW 文件是 **138,412,032 字节（132 MiB）**。整片包含 OpenWrt 和 A 槽配套的二级 U-Boot，保留原厂一级引导、B 槽、本机 ART 和工厂参数。
+
+1. 路由器断电，用支持该颗粒和页布局的编程器，按 RAW/OOB 模式把本机 NAND 读两遍。两份文件都应为 138,412,032 字节，核对 SHA-256 一致后留存原厂备份。
+2. 用本机备份、WMA302 二级 U-Boot A 槽包，以及同一批构建的持久启动 FIT 和 SquashFS 生成整片。脚本会校验原厂槽头、B 槽和有关写入区域的 NAND 页。
+3. 用同一 RAW/OOB 模式写入整片。写完读回并核对文件大小和 SHA-256。
+4. 校验通过后上电，松开 RST，确认选中 A 槽并启动系统。再拔掉串口转接器做一次冷启动。`ResetRelease` 的无串口冷启动和按键恢复仍待实机验收。
+
+下例从仓库根目录运行，文件名按手里的构建产物替换。[整片打包脚本](../build_openwrt_nand.py)
+
+```sh
+python3 build_openwrt_nand.py \
+  --base wma302-stock-raw-with-oob.bin \
+  --slot WMA302-U-Boot-DirectBoot-ResetRelease-A-slot-test.bin \
+  --kernel wma302-recovery-kernel.itb \
+  --rootfs wma302-recovery-rootfs.squashfs \
+  --output wma302-openwrt-raw-with-oob.bin
+```
+
+原厂后台直刷和只接网线的首刷仍待验证。
+
 ### 已经能进白色恢复页
 
 1. 电脑直连路由器 LAN 口，等链路灯亮。电脑网卡临时设为 `192.168.1.2/24`，网关和 DNS 留空，浏览器打开 `http://192.168.1.1/`。
@@ -98,10 +120,6 @@ sha256sum -c WMA302-U-Boot-DirectBoot-ResetRelease-A-slot-test.sha256
 3. 安装系统时，进入 **固件升级**，选 A 槽 `image_2`，上传 `Sysupgrade-Bridge-A-slot-test.bin`，等页面确认写入成功。确认下次启动槽为 A，B 槽留作回退。整个刷写过程保持供电。
 4. 确认写入成功后断电再上电，RST 保持松开。首次验收可只接 TX 和 GND，用 `115200 8N1` 记录 `tplboot`、`Starting kernel` 和系统初始化。再完全拔掉转接器做一次冷启动。在本次 6.18.64 端口分配里，`lan2` 是 WAN，管理从 `lan1`、`lan3` 或 `lan4` 进入。
 5. 单独验证恢复入口。采用 `ResetRelease` 时，按住 RST 上电，二级 U-Boot 检测到约 10 秒会提示松手。提示后的约 3 秒内松开，再试恢复页。网线测试时可在二级引导开始后计时，时间以串口提示为准。
-
-### 只有原厂系统，或恢复页进不去
-
-原厂后台直刷和纯网线首刷仍待验证。有可用的原厂备份时，编程器用于恢复或首次安装自编引导。样机整片格式为 138,412,032 字节，每页 **2048 字节数据 + 64 字节 OOB**。先确认编程器以匹配的 RAW/OOB 模式工作，写完用同样模式读回校验。整片打包需要本机备份、适用的二级 U-Boot 槽包，以及同次构建的 FIT 和 SquashFS。打包工具遇到不匹配的槽头、校验或坏块标记会停止。 [整片打包脚本](../build_openwrt_nand.py)
 
 ### 已经运行带升级支持的 OpenWrt
 

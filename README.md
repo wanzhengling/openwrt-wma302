@@ -2,7 +2,9 @@
 
 [移植记录与刷机步骤](docs/WMA302-OpenWrt-port.md)
 
-WMA302 已经能从 NAND 的 A 槽启动 OpenWrt。当前测试版重启会丢设置。WTA301 适配中，请勿刷入 WMA302 镜像。
+WMA302 支持用 SPI NAND 编程器把二级 U-Boot 和 OpenWrt 一次写入。整片以本机原厂备份为底，OpenWrt 放 A 槽，B 槽原厂系统和本机 ART 保留。[编程器整片刷入](docs/WMA302-OpenWrt-port.md#spi-nand-编程器整片刷入)
+
+样机已从 A 槽启动 OpenWrt，当前测试版断电会丢设置。本文的镜像对应 WMA302 板型 `0x08040001`。
 
 ## 实机进度
 
